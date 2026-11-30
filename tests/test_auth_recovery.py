@@ -46,6 +46,7 @@ class AuthRecoveryTests(unittest.TestCase):
 
     def test_checkin_auth_refusal_stops_points_and_exchange(self):
         for status, payload in ((200, {'code': -2}), (401, {}), (403, {}),
+                                (200, {'code': '-2', 'repeated': True}),
                                 (200, {'code': 4, 'reason': 'device-mismatch'})):
             with self.subTest(status=status, payload=payload):
                 code, sent, _, _ = self.run_responses([
@@ -55,13 +56,34 @@ class AuthRecoveryTests(unittest.TestCase):
                 self.assertEqual(sent[-1].method, 'POST')
 
     def test_other_checkin_failure_does_not_exchange(self):
-        code, sent, _, _ = self.run_responses([
-            (200, {'code': 0, 'data': {'leftDays': 10}}),
-            (200, {'code': 5, 'message': 'fixture failure'}),
-            (200, {'code': 0, 'points': 1000})])
-        self.assertEqual(code, 1)
-        self.assertEqual(len(sent), 3)
-        self.assertFalse(any(request.url.endswith('/exchange') for request in sent))
+        cases = [
+            ({'code': '5', 'repeated': True}, 'Cloudflare 验证失败'),
+            ({'code': 0, 'message': 'Please checkin via https://example.invalid', 'checkedIn': True}, '签到域名不符'),
+            ({'code': False}, '签到失败'),
+        ]
+        for payload, expected in cases:
+            with self.subTest(payload=payload):
+                code, sent, _, logs = self.run_responses([
+                    (200, {'code': 0, 'data': {'leftDays': 10}}),
+                    (200, payload),
+                    (200, {'code': 0, 'points': 1000})])
+                self.assertEqual(code, 1)
+                self.assertEqual(len(sent), 3)
+                self.assertFalse(any(request.url.endswith('/exchange') for request in sent))
+                self.assertIn(expected, logs)
+
+    def test_checkin_distinguishes_success_and_repeat_with_code_zero(self):
+        for fields, expected in (({'repeated': True}, '重复签到'),
+                                 ({'checkedIn': True}, '重复签到'),
+                                 ({'repeated': False, 'checkedIn': True}, '签到成功')):
+            with self.subTest(fields=fields):
+                code, _, _, logs = self.run_responses([
+                    (200, {'code': 0, 'data': {'leftDays': 10}}),
+                    (200, {'code': '0', **fields}),
+                    (200, {'code': 0, 'points': 0}),
+                ])
+                self.assertEqual(code, 0)
+                self.assertIn(f'结果: {expected}', logs)
 
     def test_points_auth_refusal_stops_exchange(self):
         for status, payload in ((200, {'code': -2}), (401, {}), (403, {})):
