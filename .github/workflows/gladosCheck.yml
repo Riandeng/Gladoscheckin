@@ -16,10 +16,15 @@ on:
     - cron: '18 9,12 * * *'
       timezone: 'Asia/Shanghai'
 
+concurrency:
+  group: glados-checkin
+  cancel-in-progress: false
+
 jobs:
   build:
     name: GLaDOS checkin
     runs-on: ubuntu-latest
+    timeout-minutes: 15
       
     permissions:
       contents: read

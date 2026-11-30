@@ -391,6 +391,10 @@ class API:
             self._log("error", LogEmoji.ERROR, "签到响应格式无效", force=True)
             return None
 
+        code = raw.get("code")
+        if isinstance(code, str) and code.strip() in ("-2", "0", "1", "4", "5"):
+            raw["code"] = int(code.strip())
+
         # 缓存学得的设备 UA，供本次运行后续请求复用
         if raw.get("code") == 4 and raw.get("reason") == "device-mismatch":
             login_device = raw.get("loginDevice")
@@ -414,19 +418,35 @@ class API:
             result["message"] = "网络请求失败"
             return result
 
-        if raw.get("code") == -2 or raw.get("reason") == "device-mismatch":
-            self.auth_rejected = True
-        code = raw.get("code", -2)
-        message = raw.get("message", "无消息字段")
+        code = raw.get("code")
+        message = str(raw.get("message", "无消息字段"))
+        message_lower = message.lower()
         points = str(raw.get("points", 0))
 
-        if code == CheckinStatus.SUCCESS.value:
+        if code == -2 or raw.get("reason") == "device-mismatch":
+            self.auth_rejected = True
+        failure_reason = None
+        if "please checkin via" in message_lower:
+            failure_reason = "签到域名不符：请从实际登录域名签到"
+        elif code == 5 or "cloudflare verification failed" in message_lower:
+            failure_reason = "Cloudflare 验证失败：请在网页完成验证后签到"
+        if failure_reason:
+            result["status"] = failure_reason
+            result["message"] = failure_reason
+            self._log("warning", LogEmoji.WARNING, failure_reason, force=True)
+            return result
+
+        valid_code = type(code) is int and not self.auth_rejected
+        repeated = raw.get("repeated")
+        already_checked_in = repeated is True or (repeated is None and raw.get("checkedIn") is True)
+        if valid_code and code == CheckinStatus.SUCCESS.value and not already_checked_in:
             self._log("info", LogEmoji.SUCCESS, f"{{ code : {code}, points : {points}, message : {message} }}")
             result["code"] = CheckinStatus.SUCCESS
             result["status"] = "签到成功"
             result["points"] = points
             result["message"] = message
-        elif code == CheckinStatus.REPEAT.value:
+        elif valid_code and (code == CheckinStatus.REPEAT.value
+                             or (code == CheckinStatus.SUCCESS.value and already_checked_in)):
             self._log("info", LogEmoji.REPEAT, f"{{ code : {code}, message : {message} }}", force=True)
             result["code"] = CheckinStatus.REPEAT
             result["status"] = "重复签到"
